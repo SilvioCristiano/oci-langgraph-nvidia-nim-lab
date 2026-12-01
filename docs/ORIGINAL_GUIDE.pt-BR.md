@@ -47,6 +47,8 @@ O OKE precisa de sub-redes privadas para os *Worker Nodes* e *Pods* com saída p
 
 * *Verificação:* O provisionamento do Control Plane e do Node Pool leva cerca de 7 a 10 minutos. Aguarde até que o cluster fique **Active** e na aba **Node pools** os 2 nós apareçam com status **Active** (`Ready`).
 
+![OKE](docs/images/2.png)
+
 ---
 
 ### Fase 3: Preparar o Repositório OCIR e o Token de Acesso
@@ -65,7 +67,7 @@ Antes de abrir o terminal, crie o repositório de imagens e o token para o `dock
 5. Dê uma descrição (ex.: `token-oke-lab`), clique em **Generate token** e **copie imediatamente** a string gerada.
 
 * *Verificação:* Você tem em mãos o `Namespace` da tenancy, a sigla da região (ex.: `gru` para São Paulo ou `vcp` para Vinhedo) e o `Auth Token`.
-
+![OCR](docs/images/3.png)
 ---
 
 ### Fase 4: Escrever o Código e Buildar a Imagem via CLI (Cloud Shell)
@@ -310,7 +312,7 @@ kubectl apply -f deploy.yaml
 ```
 
 * *Verificação:* Execute `kubectl get pods,svc -n ai-agents -w`. Aguarde os 2 Pods ficarem `1/1 Running` e o campo `EXTERNAL-IP` do Load Balancer ser exibido (pressione `Ctrl+C` para sair do watch).
-
+![NIM](docs/images/4.png)
 ---
 
 ### Fase 6: Roteiro de Teste ao Vivo para Gravar o Vídeo
