@@ -24,7 +24,8 @@ O OKE precisa de sub-redes privadas para os *Worker Nodes* e *Pods* com saída p
 5. Clique em **Next** e depois em **Create**.
 
 * *Verificação:* O wizard cria automaticamente a VCN, o *Internet Gateway*, o *NAT Gateway*, o *Service Gateway* e as *Route Tables*. Clique em **View VCN** e confirme que **NAT Gateway** está com status **Available**.
-
+  
+![VCN](docs/images/1.png)
 ---
 
 ### Fase 2: Provisionar o Cluster OKE (Sem GPU)
