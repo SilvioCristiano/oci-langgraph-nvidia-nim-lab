@@ -1,0 +1,20 @@
+# Local configuration and rendered account-specific files
+.env
+.env.*
+!.env.example
+.local/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+*.key
+*.pem
+*.p12
+*.pfx
+*.kubeconfig
+kubeconfig
+.oci/
+.kube/
+.docker/
+.DS_Store
