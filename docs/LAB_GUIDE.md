@@ -1,218 +1,342 @@
-# End-to-end lab: LangGraph and NVIDIA NIM on OCI OKE
+# End-to-end implementation: the original six-phase recipe
 
-## 1. Prerequisites and scope
+This English rendering follows the supplied recipe from OCI provisioning through the live CLI demonstration, including all original code blocks. Code identifiers and the request fields remain in Portuguese so the recipe is internally consistent. Account/credential examples are masked.
 
-You need an OCI compartment with permissions for networking, OKE, compute, OCIR, and Load Balancers; enough CPU/service quota; and a NVIDIA API Catalog account with an API key and an available model that supports tool calling. Use an approved sandbox compartment and synthetic data.
+Read the [execution notes](EXECUTION_NOTES.md) before running commands: the original recipe contains a LangGraph routing issue and environment assumptions that need attention. The [original Portuguese recipe](ORIGINAL_GUIDE.pt-BR.md) is available for direct comparison. The repository's maintained `/invoke` application is a separate implementation; this recipe creates its own `/invocar` application in `~/oke-nim-demo`.
 
-This lab does not require an OCI GPU. It can still incur infrastructure and inference charges. Check current quotas, pricing, and organizational policies first. If an approved OKE cluster already exists, reuse it and begin at step 4 after checking its networking.
+## Phase 1: Create the VCN with a NAT Gateway
 
-Use Cloud Shell for OCI CLI and kubectl, and a Linux container build environment with Podman or Docker. Cloud Shell uses Podman on Oracle Linux 8; do not assume a Docker Engine is installed. Check the [Cloud Shell documentation](https://docs.oracle.com/en-us/iaas/Content/API/Concepts/cloudshellintro.htm) and your session's tools with `command -v podman`, `command -v docker`, `command -v oci`, and `command -v kubectl`. Cloud Shell public-network access depends on tenancy policy; use an approved network with NVIDIA egress.
+OKE workers and pods need private networking with outbound access to `integrate.api.nvidia.com` through a NAT Gateway. The recipe uses a public subnet for the Load Balancer.
 
-Commands below use Bash. Switch to `bash` if necessary. Do not enable shell tracing (`set -x`). Keep your terminal and screen recordings free of account identifiers.
+1. In OCI Console, open **Networking → Virtual Cloud Networks**.
+2. Select the lab compartment and click **Start VCN Wizard**.
+3. Choose **Create VCN with Internet Connectivity**.
+4. Set the VCN name to `vcn-oke-nim`, select your lab compartment, and review the example CIDRs: VCN `10.0.0.0/16`, public subnet `10.0.0.0/24`, private subnet `10.0.1.0/24`. These are illustrative private address ranges.
+5. Click **Next**, then **Create**.
 
-## 2. Create the VCN and egress path
+**Verification:** inspect the VCN, Internet Gateway, NAT Gateway, Service Gateway, and route tables. Confirm the NAT Gateway is **Available**. Verify that OKE-specific subnet and security requirements are satisfied; see the execution notes.
 
-1. In OCI Console, select the approved compartment, then open **Networking → Virtual Cloud Networks → Start VCN Wizard**.
-2. Select **Create VCN with Internet Connectivity**. Use a generic lab name such as `vcn-oke-nim`.
-3. Select non-overlapping private CIDRs approved for your environment. Example ranges `10.0.0.0/16`, `10.0.0.0/24`, and `10.0.1.0/24` are illustrative private networks, not account identifiers.
-4. Review and create the network. Verify the Internet Gateway, NAT Gateway, Service Gateway, route tables, and subnets actually created by the wizard.
-5. Configure private worker/pod egress to the NAT Gateway for outbound HTTPS to the NVIDIA endpoint `integrate.api.nvidia.com`, with working DNS. Configure OCI service access as required for OCIR image pulls.
-6. Plan the OKE API endpoint subnet and any separate VCN-native pod subnet. A generic VCN wizard does not by itself guarantee every OKE subnet, route, NSG, or security rule is ready.
+## Phase 2: Provision the OKE cluster without GPU workers
 
-Keep the API endpoint, worker, pod, service, and Load Balancer CIDRs and rules consistent with [Oracle's OKE networking requirements](https://docs.oracle.com/en-us/iaas/Content/ContEng/Concepts/contengnetworkconfig.htm). Do not open all ingress as a shortcut.
+1. Open **Developer Services → Kubernetes Clusters (OKE)**.
+2. Check the compartment and click **Create cluster**.
+3. The original recipe chooses **Quick create**, then **Submit**. Quick create can provision its own network; use **Custom create** if you intend to reuse the VCN from Phase 1.
+4. Configure the original example:
+   - Name: `oke-lab-nim`.
+   - Kubernetes version: the currently supported recommended version. The source's `v1.31.x` / `v1.32.x` values are historical examples.
+   - Kubernetes API endpoint: **Public endpoint**, with access controlled by policy and network rules.
+   - Node type: **Managed**; workers: **Private workers**.
+   - CPU shape: an available approved shape such as `VM.Standard.E4.Flex` or `VM.Standard.A1.Flex`; example sizing: **2 OCPUs**, **16 GB RAM**, **2 nodes**.
+5. Click **Next**, review, and create the cluster.
 
-## 3. Provision a CPU-only OKE cluster
+**Verification:** wait for the cluster and node pool to become **Active**, with two **Ready** workers. The source estimates 7–10 minutes; actual time depends on capacity and configuration. No free-cost guarantee is implied.
 
-1. Open **Kubernetes Clusters (OKE) → Create cluster**.
-2. To reuse the VCN from step 2, use **Custom create** and explicitly choose the existing network resources. Alternatively, use **Quick create** and let OKE create a new network; in that case, skip the separate VCN workflow rather than leaving an unused VCN.
-3. Use a generic name such as `oke-lab-nim` and a currently supported Kubernetes version. Choose managed CPU workers in private subnets.
-4. Choose an available, approved CPU shape. Two nodes with 2 OCPUs and 16 GB RAM each are an illustrative configuration, not a requirement or an Always Free guarantee. Match the image architecture to AMD/Intel (`amd64`) or Ampere (`arm64`).
-5. For a public Kubernetes API endpoint, restrict access according to policy and allow the approved client path. A private endpoint requires Cloud Shell private networking or another client with private reachability.
-6. Review the resource estimate, create the cluster, and wait for the cluster to become **Active** and workers to become **Ready**. Timing depends on capacity and configuration.
+## Phase 3: Prepare OCIR and the access token
 
-## 4. Create a private OCIR repository and credentials
+1. Open **Developer Services → Containers & Artifacts → Container Registry**.
+2. Create a **Private** repository named `langgraph-nim`.
+3. Obtain your tenancy namespace from the registry page. Keep it local; `<TENANCY_NAMESPACE>` is a placeholder.
+4. Open **My profile → Auth Tokens → Generate token**.
+5. Enter a generic description such as `token-oke-lab`, generate the token, and store it immediately in an approved secret manager.
 
-1. Open **Container Registry** and create a private image repository named `langgraph-nim` in the approved compartment.
-2. Obtain the registry hostname for your region and your tenancy's Object Storage namespace from Console. Do not commit them.
-3. In your user profile, generate an **Auth Token** for OCIR. Store it in an approved secret manager.
-4. Obtain your correct OCIR login username format from your tenancy's identity configuration. Identity-domain/federated and local-user formats can differ. Do not replace the token with your console password.
-5. Generate a NVIDIA API key through [NVIDIA's API Catalog](https://build.nvidia.com). Select an available tool-capable model and record its model ID locally. This guide intentionally avoids relying on a model remaining available forever.
+**Verification:** have the namespace, region's OCIR hostname, full registry login username, and auth token available locally. The source mentions `gru` and `vcp` as region examples. Use your region's actual registry endpoint.
 
-## 5. Get the source and configure kubectl
+## Phase 4: Write the code and build the image through the CLI
 
-```bash
-git clone https://github.com/SilvioCristiano/oci-langgraph-nvidia-nim-lab.git
-cd oci-langgraph-nvidia-nim-lab
-```
+Open **OCI Cloud Shell** using the **`>_`** icon. Verify the available OCI CLI, kubectl, Git, and container tooling. The source uses Docker commands; current Cloud Shell environments may provide Podman instead. Use an approved compatible build environment as explained in the execution notes.
 
-On the cluster's **Access Cluster** page, select the instructions matching your network path. Run the generated kubeconfig command locally; do not paste its OCID into the repository. To avoid storing identifiers in shell history, this equivalent pattern prompts for them without echoing:
+### 1. Create the project directory
 
-```bash
-read -r -s -p 'Cluster OCID (hidden): ' CLUSTER_OCID; printf '\n'
-read -r -s -p 'OCI region identifier (hidden): ' OCI_REGION; printf '\n'
-# Use PRIVATE_ENDPOINT instead if your cluster access instructions require it.
-oci ce cluster create-kubeconfig \
-  --cluster-id "$CLUSTER_OCID" \
-  --file "$HOME/.kube/config" \
-  --region "$OCI_REGION" \
-  --token-version 2.0.0 \
-  --kube-endpoint PUBLIC_ENDPOINT
-unset CLUSTER_OCID OCI_REGION
-kubectl get nodes
-```
-
-Check node readiness locally. The listing can reveal resource names and IPs; do not publish raw output. The kubeconfig is outside this repository and contains account-specific configuration.
-
-## 6. Build and push the container
-
-Run this step on your supported container build host. If you build elsewhere, push the image there and set `IMAGE_URI` again in the deployment terminal using a hidden prompt.
 
 ```bash
-# Choose the engine installed on your build host.
-export CONTAINER_ENGINE=podman
-# For an approved Docker environment: export CONTAINER_ENGINE=docker
+mkdir -p ~/oke-nim-demo && cd ~/oke-nim-demo
 
-read -r -s -p 'OCIR registry hostname (hidden): ' OCIR_REGISTRY; printf '\n'
-read -r -s -p 'Tenancy namespace (hidden): ' TENANCY_NAMESPACE; printf '\n'
-read -r -s -p 'Full OCIR login username, including namespace (hidden): ' OCIR_USERNAME; printf '\n'
-read -r -s -p 'OCI auth token (hidden): ' OCIR_AUTH_TOKEN; printf '\n'
-export IMAGE_URI="${OCIR_REGISTRY}/${TENANCY_NAMESPACE}/langgraph-nim:v1"
-
-printf '%s' "$OCIR_AUTH_TOKEN" | "$CONTAINER_ENGINE" login \
-  "$OCIR_REGISTRY" --username "$OCIR_USERNAME" --password-stdin
-unset OCIR_AUTH_TOKEN OCIR_USERNAME
-
-# Use linux/arm64 for Ampere nodes. Cross-platform builds may need emulation;
-# a native build host matching the worker architecture is the simplest option.
-"$CONTAINER_ENGINE" build --platform linux/amd64 -t "$IMAGE_URI" .
-"$CONTAINER_ENGINE" push "$IMAGE_URI"
-"$CONTAINER_ENGINE" logout "$OCIR_REGISTRY"
-unset OCIR_REGISTRY TENANCY_NAMESPACE
 ```
 
-Confirm the push succeeds and the image appears in the private repository. Registry login arguments and push output can contain account metadata; keep them out of recordings. No credentials are included in the image build context.
+### 2. Create requirements.txt
 
-## 7. Create namespace and secrets
+These are the dependency versions in the supplied recipe, not a current production certification.
+
+
+```bash
+cat << 'EOF' > requirements.txt
+fastapi==0.115.6
+uvicorn==0.34.0
+langgraph==0.2.60
+langchain-core==0.3.28
+langchain-nvidia-ai-endpoints==0.3.7
+EOF
+
+```
+
+### 3. Create the agent application (app.py)
+
+The service-health function returns a fixed demonstration inventory; it does not query real OCI services. The code below preserves the original tool names, `/invocar` route, `pergunta` input, and `resposta` output. Apply the routing correction in the execution notes before running it.
+
+
+```bash
+cat << 'EOF' > app.py
+import os
+from typing import Annotated, TypedDict
+from fastapi import FastAPI
+from pydantic import BaseModel
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import tool
+from langchain_nvidia_ai_endpoints import ChatNVIDIA
+from langgraph.graph import StateGraph, START
+from langgraph.graph.message import add_messages
+from langgraph.prebuilt import ToolNode, tools_condition
+
+app = FastAPI(title="LangGraph + NVIDIA NIM Agent on OKE")
+
+@tool
+def verificar_saude_servicos(ambiente: str) -> str:
+    """Consulta o status operacional dos microsserviços internos no cluster OKE."""
+    dados = {
+        "producao": "OKE Active | OCI Load Balancer OK | Autonomous DB 26ai Online",
+        "homologacao": "OKE Active | Latência média 14ms | Cache Redis Online"
+    }
+    return dados.get(ambiente.lower(), "Ambiente não encontrado no inventário.")
+
+tools = [verificar_saude_servicos]
+
+# A base_url padrão aponta para o NVIDIA NIM API Catalog.
+# Em produção com GPU no OKE, basta apontar base_url para o serviço interno do NIM.
+llm = ChatNVIDIA(
+    model="meta/llama-3.1-70b-instruct",
+    temperature=0
+).bind_tools(tools)
+
+class AgentState(TypedDict):
+    messages: Annotated[list, add_messages]
+
+def no_agente(state: AgentState):
+    resposta = llm.invoke(state["messages"])
+    return {"messages": [resposta]}
+
+workflow = StateGraph(AgentState)
+workflow.add_node("agente", no_agente)
+workflow.add_node("ferramentas", ToolNode(tools))
+
+workflow.add_edge(START, "agente")
+workflow.add_conditional_edges("agente", tools_condition)
+workflow.add_edge("ferramentas", "agente")
+
+grafo = workflow.compile()
+
+class ConsultaRequest(BaseModel):
+    pergunta: str
+
+@app.get("/health")
+def health():
+    return {"status": "healthy"}
+
+@app.post("/invocar")
+def invocar(req: ConsultaRequest):
+    print(f"[INFO] Recebida pergunta: {req.pergunta}", flush=True)
+    resultado = grafo.invoke({"messages": [HumanMessage(content=req.pergunta)]})
+    resposta_final = resultado["messages"][-1].content
+    print(f"[INFO] Resposta gerada com sucesso.", flush=True)
+    return {"resposta": resposta_final}
+EOF
+
+```
+
+### 4. Create the Dockerfile
+
+
+```bash
+cat << 'EOF' > Dockerfile
+FROM python:3.11-slim
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY app.py .
+
+EXPOSE 8000
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+EOF
+
+```
+
+### 5. Build and push to OCIR
+
+Replace placeholders locally. Use `linux/amd64` for AMD/Intel workers or `linux/arm64` for Ampere workers. `<OCI_LOGIN_USERNAME>` is the identity portion expected by your tenancy; the command prefixes it with the tenancy namespace.
+
+The original commands below show assignments for clarity. Enter actual credentials through hidden prompts instead of writing real tokens or usernames into shell history. See the execution notes for the exact prompt pattern.
+
+
+```bash
+export OCIR_REGION="gru.ocir.io"
+export TENANCY_NS="<TENANCY_NAMESPACE>"
+export OCI_USER="<OCI_LOGIN_USERNAME>"
+export AUTH_TOKEN="<OCI_AUTH_TOKEN>"
+export IMAGE_URI="${OCIR_REGION}/${TENANCY_NS}/langgraph-nim:v1"
+
+echo "${AUTH_TOKEN}" | docker login ${OCIR_REGION} -u "${TENANCY_NS}/${OCI_USER}" --password-stdin
+
+docker build --platform linux/amd64 -t ${IMAGE_URI} .
+docker push ${IMAGE_URI}
+
+```
+
+**Verification:** the push completes and prints the image digest. Keep registry paths and account metadata out of public screenshots.
+
+## Phase 5: Deploy on OKE with kubectl
+
+### 1. Configure cluster access
+
+On the `oke-lab-nim` cluster page, choose **Access Cluster → Cloud Shell Access** and follow the command generated for your cluster. This source example keeps the cluster ID masked; use the endpoint type and region appropriate for your environment.
+
+
+```bash
+oci ce cluster create-kubeconfig --cluster-id <CLUSTER_OCID> --file $HOME/.kube/config --region sa-saopaulo-1 --token-version 2.0.0 --kube-endpoint PUBLIC_ENDPOINT
+
+```
+
+**Verification:** `kubectl get nodes` shows the two workers as **Ready**. Review this output privately because node names and addresses may identify your environment.
+
+### 2. Create the namespace and Secrets
+
+Get your API key from the [NVIDIA API Catalog](https://build.nvidia.com/). Access, quotas, available models, and terms depend on your NVIDIA account. Substitute values locally; never commit a populated version of these commands. The source pattern passes secret values as command arguments; the maintained companion provides a stdin-based helper instead.
+
 
 ```bash
 kubectl create namespace ai-agents
-python3 scripts/create-secrets.py
+
+kubectl create secret docker-registry ocir-secret \
+  --namespace ai-agents \
+  --docker-server=${OCIR_REGION} \
+  --docker-username="${TENANCY_NS}/${OCI_USER}" \
+  --docker-password="${AUTH_TOKEN}"
+
+kubectl create secret generic nim-api-secret \
+  --namespace ai-agents \
+  --from-literal=NVIDIA_API_KEY="<NVIDIA_API_KEY>"
+
 ```
 
-If the namespace already exists, reuse it. The helper asks for the registry, full OCIR username, OCI auth token, and NVIDIA key using hidden prompts. It sends Secret objects to kubectl over standard input without writing secret manifests or putting secret values in command arguments. It also asks for your chosen model ID.
+**Verification:** `kubectl get secrets -n ai-agents` lists `ocir-secret` and `nim-api-secret`. Do not print or record their values.
 
-It creates `ocir-secret` and `nim-api-secret`. Secret values remain in Kubernetes and should be protected with RBAC and appropriate encryption. The helper fails if a named Secret already exists; inspect or rotate it using your approved process rather than printing its contents.
+### 3. Generate and apply deploy.yaml
 
-To confirm names only:
+This is the original two-replica Deployment and public OCI Load Balancer Service. It includes image pull credentials, the NVIDIA key Secret, CPU/memory limits, and health probes. The rendered `deploy.yaml` contains your image registry path; keep it out of Git. Restrict network access to this unauthenticated demonstration API.
+
 
 ```bash
-kubectl get secrets -n ai-agents -o custom-columns=NAME:.metadata.name
+cat << EOF > deploy.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: langgraph-nim-agent
+  namespace: ai-agents
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: langgraph-nim-agent
+  template:
+    metadata:
+      labels:
+        app: langgraph-nim-agent
+    spec:
+      imagePullSecrets:
+        - name: ocir-secret
+      containers:
+        - name: agent
+          image: ${IMAGE_URI}
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: nim-api-secret
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: langgraph-nim-service
+  namespace: ai-agents
+  annotations:
+    oci.oraclecloud.com/load-balancer-type: "lb"
+    service.beta.kubernetes.io/oci-load-balancer-shape: "flexible"
+    service.beta.kubernetes.io/oci-load-balancer-shape-flex-min: "10"
+    service.beta.kubernetes.io/oci-load-balancer-shape-flex-max: "10"
+spec:
+  type: LoadBalancer
+  selector:
+    app: langgraph-nim-agent
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8000
+EOF
+
+kubectl apply -f deploy.yaml
+
 ```
 
-## 8. Render and deploy
+**Verification:** run `kubectl get pods,svc -n ai-agents -w`. Wait for both pods to show `1/1 Running` and the service to receive an external address. Press `Ctrl+C` to stop watching.
 
-If `IMAGE_URI` is not set in this shell, enter it without storing the value in command history:
+## Phase 6: Run the live CLI demonstration
+
+### 1. Show the infrastructure running on OKE
+
 
 ```bash
-if [ -z "${IMAGE_URI:-}" ]; then
-  read -r -s -p 'Full OCIR image URI (hidden): ' IMAGE_URI; printf '\n'
-  export IMAGE_URI
-fi
-python3 scripts/render-deploy.py
-kubectl apply -f .local/deployment.yaml
-kubectl apply -f k8s/service.yaml
-kubectl rollout status deployment/langgraph-nim-agent -n ai-agents --timeout=300s
+kubectl get nodes
+kubectl get pods,svc -n ai-agents
+
 ```
 
-The rendered manifest contains your private registry path and stays in ignored `.local/`. Do not commit it. The application exposes `/health` and `/invoke`; the public API uses English field names `question` and `answer`.
+### 2. Send the service-health question through the Load Balancer
 
-Check the deployment locally:
 
 ```bash
-kubectl get pods -n ai-agents
+export LB_IP=$(kubectl get svc langgraph-nim-service -n ai-agents -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
+curl -s -X POST http://${LB_IP}/invocar \
+  -H "Content-Type: application/json" \
+  -d '{"pergunta": "Consulte a saúde dos serviços no ambiente de producao e me dê um resumo."}' | python3 -m json.tool
+
 ```
 
-Two ready replicas show that the application can start. Health checks do not call NVIDIA; only the next step validates live inference.
+The prompt asks the model to call the tool; it does not guarantee tool invocation. Successful HTTP output alone does not prove a real OCI health check, because the tool uses synthetic data.
 
-## 9. Test through port forwarding
+### 3. Show the application logs
 
-In one terminal connected to the cluster:
 
 ```bash
-kubectl port-forward -n ai-agents svc/langgraph-nim-service 8080:80
+kubectl logs -l app=langgraph-nim-agent -n ai-agents --tail=20
+
 ```
 
-In a second terminal on the same host:
+The original log messages confirm request processing but do not independently prove tool execution. The maintained application includes an explicit tool-execution log event. Hide usernames, resource identifiers, endpoints, and other account metadata in recordings.
+
+**Private access alternative from the supplied recipe:** if company policy prevents public Load Balancers, change `type: LoadBalancer` to `type: ClusterIP` in the generated manifest and run:
 
 ```bash
-curl --fail-with-body -sS http://127.0.0.1:8080/health
-curl --fail-with-body -sS http://127.0.0.1:8080/invoke \
-  -H 'Content-Type: application/json' \
-  -d '{"question":"Use the service health tool to check production and summarize the result."}' \
-  | python3 -m json.tool
+kubectl port-forward svc/langgraph-nim-service 8080:80 -n ai-agents &
 ```
 
-In Cloud Shell, use two sessions reaching the same forwarding host, or run port forwarding in the background in your current shell and stop that job afterward.
-
-Expected shape (wording varies):
-
-```json
-{
-  "answer": "The simulated production check reports an active cluster, a healthy load balancer, and an online database.",
-  "simulated_tool_data": true
-}
-```
-
-The flag describes the application's data source; it does not prove the model called the tool. Confirm the tool invocation in application logs:
-
-```bash
-kubectl logs -n ai-agents -l app=langgraph-nim-agent --tail=30
-```
-
-Look for `Synthetic service-health tool executed`. A natural-language request encourages tool use but does not force the model to call it. If no tool event appears, check model tool support and its returned behavior. The code bounds the graph to eight steps to avoid an unbounded tool loop.
-
-For a video, show the architecture image, a sanitized readiness summary, this synthetic request/response, and the tool log. Hide usernames, OCIDs, registry paths, public endpoints, and terminal chrome that identifies your account.
-
-## 10. Optional: demonstrate the OCI Load Balancer path
-
-The diagram's public entry point is optional and billable. Follow organizational access policies. This API has no built-in authentication or TLS; restrict ingress to the approved demo client and use synthetic data. For unrestricted or production use, add authentication, authorization, TLS, and rate limiting first.
-
-Review the cluster's default Load Balancer subnet. If necessary, copy `k8s/loadbalancer.yaml` to `.local/loadbalancer.yaml` and add the `service.beta.kubernetes.io/oci-load-balancer-subnet1` annotation there with the correct subnet identifier; keep that file untracked. Configure subnet routing, NSGs, and backend connectivity according to Oracle's documentation. Do not assume that a public API endpoint implies a valid public Load Balancer subnet.
-
-```bash
-# If you customized the ignored manifest, apply that local file instead.
-kubectl apply -f k8s/loadbalancer.yaml
-kubectl get svc langgraph-nim-service -n ai-agents
-```
-
-Wait for the external address. Use the approved endpoint locally in Postman, sending `POST /invoke`, `Content-Type: application/json`, and the same synthetic JSON body from step 9. Avoid placing the actual endpoint into tracked files or screenshots. Remove the optional Load Balancer when finished; wait for OCI deletion before considering the resource cleaned up.
-
-## 11. Troubleshooting
-
-| Symptom | What to check |
-| --- | --- |
-| Cannot reach Kubernetes API | Endpoint type, kubeconfig region, IAM permissions, client network, and NSGs. |
-| ImagePullBackOff | Private repository path, image tag, node architecture, OCIR Secret format, and registry reachability. |
-| Exec format error | Container architecture differs from the node; build for the correct architecture. |
-| Inference returns 502 | NVIDIA key/quota, selected model availability and tool support, DNS, NAT route, HTTPS egress. Raw provider errors are deliberately omitted from public responses and logs. |
-| Agent iteration limit | Model keeps requesting tools; inspect behavior with synthetic data and use a compatible model. |
-| Pods healthy but inference fails | `/health` is a process probe and does not validate the model endpoint. |
-| Load Balancer stays pending | IAM policies, service limits, chosen subnets, routes, and supported annotations. |
-
-## 12. Optional evolution to private NIM
-
-A private GPU-backed NIM deployment requires separate GPU capacity, licensing/access review, model deployment, networking, and operational validation. Once it is available, configure `NVIDIA_BASE_URL` and the matching `NVIDIA_MODEL` through your deployment's configuration process. Supply appropriate authentication for that endpoint. Re-test tool calling, model behavior, latency, resource capacity, and data handling.
-
-The configurable client reduces application changes; it does not guarantee model equivalence, zero migration effort, regulatory compliance, or production readiness.
-
-## 13. Cleanup
-
-Stop port forwarding. Remove only resources created for this lab:
-
-```bash
-kubectl delete service langgraph-nim-service -n ai-agents
-kubectl delete deployment langgraph-nim-agent -n ai-agents
-kubectl delete secret ocir-secret nim-api-secret -n ai-agents
-```
-
-If the namespace was dedicated to the lab, remove it after verifying no other workloads use it. Confirm any OCI Load Balancer is deleted. Delete dedicated lab node pools/clusters, image versions, and network resources through Console when no longer needed. Do not delete an existing shared cluster or VCN. Revoke temporary NVIDIA keys and OCI auth tokens, and remove local registry sessions. Check OCI for remaining billable resources.
+Test through `http://localhost:8080/invocar` from the forwarding host. Stop the forwarding job when finished. Remove dedicated lab resources and revoke temporary tokens after the demonstration; do not delete shared infrastructure.
