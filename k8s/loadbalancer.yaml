@@ -1,0 +1,19 @@
+# Optional: replaces the ClusterIP service; provisions a billable public endpoint.
+apiVersion: v1
+kind: Service
+metadata:
+  name: langgraph-nim-service
+  namespace: ai-agents
+  annotations:
+    oci.oraclecloud.com/load-balancer-type: "lb"
+    service.beta.kubernetes.io/oci-load-balancer-shape: "flexible"
+    service.beta.kubernetes.io/oci-load-balancer-shape-flex-min: "10"
+    service.beta.kubernetes.io/oci-load-balancer-shape-flex-max: "10"
+spec:
+  type: LoadBalancer
+  selector:
+    app: langgraph-nim-agent
+  ports:
+    - port: 80
+      targetPort: 8000
+      protocol: TCP
