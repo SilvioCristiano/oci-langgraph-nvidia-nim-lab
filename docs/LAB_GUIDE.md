@@ -16,6 +16,8 @@ OKE workers and pods need private networking with outbound access to `integrate.
 
 **Verification:** inspect the VCN, Internet Gateway, NAT Gateway, Service Gateway, and route tables. Confirm the NAT Gateway is **Available**. Verify that OKE-specific subnet and security requirements are satisfied; see the execution notes.
 
+![VCN and NAT Gateway](images/1.png)
+
 ## Phase 2: Provision the OKE cluster without GPU workers
 
 1. Open **Developer Services → Kubernetes Clusters (OKE)**.
@@ -31,6 +33,8 @@ OKE workers and pods need private networking with outbound access to `integrate.
 
 **Verification:** wait for the cluster and node pool to become **Active**, with two **Ready** workers. The source estimates 7–10 minutes; actual time depends on capacity and configuration. No free-cost guarantee is implied.
 
+![OKE cluster](images/2.png)
+
 ## Phase 3: Prepare OCIR and the access token
 
 1. Open **Developer Services → Containers & Artifacts → Container Registry**.
@@ -40,6 +44,8 @@ OKE workers and pods need private networking with outbound access to `integrate.
 5. Enter a generic description such as `token-oke-lab`, generate the token, and store it immediately in an approved secret manager.
 
 **Verification:** have the namespace, region's OCIR hostname, full registry login username, and auth token available locally. The source mentions `gru` and `vcp` as region examples. Use your region's actual registry endpoint.
+
+![OCIR repository](images/3.png)
 
 ## Phase 4: Write the code and build the image through the CLI
 
@@ -297,6 +303,8 @@ kubectl apply -f deploy.yaml
 ```
 
 **Verification:** run `kubectl get pods,svc -n ai-agents -w`. Wait for both pods to show `1/1 Running` and the service to receive an external address. Press `Ctrl+C` to stop watching.
+
+![NIM application deployment](images/4.png)
 
 ## Phase 6: Run the live CLI demonstration
 
